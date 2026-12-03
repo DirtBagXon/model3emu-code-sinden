@@ -96,7 +96,6 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
-#include <set>
 
 namespace
 {
@@ -2354,7 +2353,6 @@ Result CSystem32::Init(const Game &game, const ROMSet &rom_set)
   }
 
    // Print game information
-  std::set<std::string> extra_hw;
   if (!game.version.empty())
     std::cout << "    Title:          " << game.title << " (" << game.version << ")" << std::endl;
   else
@@ -2363,9 +2361,6 @@ Result CSystem32::Init(const Game &game, const ROMSet &rom_set)
   std::cout << "    Developer:      " << game.manufacturer << std::endl;
   std::cout << "    Year:           " << game.year << std::endl;
   std::cout << "    Hardware:       " << Game::SteppingName(game.stepping) << std::endl;
-  if (extra_hw.empty())
-    extra_hw.insert("None");
-  std::cout << "    Extra Hardware: " << Util::Format(", ").Join(extra_hw) << std::endl;
   std::cout << std::endl;
 
   return Result::OKAY;
