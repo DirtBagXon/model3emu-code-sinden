@@ -116,6 +116,7 @@ private:
     uint8_t  effpri;        // effective priority = (priority << 3) | layer priority
     uint8_t  mixshift;      // shift from the control register
     uint8_t  coloroffs;     // colour offset index
+    uint8_t  sprabove;      // a layer: priority + 1 of the sprites above it that blend with it (0 = none); the sprites: their priority + 1
   };
   struct Mixer
   {
@@ -124,6 +125,7 @@ private:
     int groupShift, groupMask, shadowMask, pixMask, shadow;
     int rgboffs[3][3];
     int blendfactor;
+    bool penPriority;           // a layer's pens 8-F beat sprites of its priority (MixLine)
   };
   void ComputeMixer(uint8_t enablemask, Mixer &m) const;
   uint16_t LayerColor(const MixerLayer &l, int pix) const;

@@ -898,6 +898,23 @@ namespace
     default: return 0xFFFF;                                       // always
     }
   }
+
+  // Sprites above a layer that blend with it (MAME doesn't draw this): a layer
+  // that blends with the sprites (blend register bit 12) of exactly one value
+  // (bits 4-5 = 0) also blends with the sprites of that priority above it, the
+  // sprite's colour mixed with the layer's as when the layer is on top. The
+  // value is a priority here, not a sprite group. Returns priority + 1, or 0.
+  //  - Rad Mobile's title (regs 100E, sprite groups 0, 1 and 8 at priority E):
+  //    the logo flies in translucent over the street, as on the PCB.
+  //  - Dark Edge's title (100E): the logo zooms in translucent, as on the PCB.
+  //  - F1 Super Lap's attract asks for all sprites (1030) with the car above
+  //    the road: the car stays solid, as on the PCB.
+  uint8_t SpriteAbove(bool blendenable, uint16_t reg)
+  {
+    if (!blendenable || !BIT(reg, 12) || ((reg >> 4) & 3) != 0)
+      return 0;
+    return uint8_t((reg & 0xF) + 1);
+  }
 }
 
 // The mixer's set up for the frame: for each sprite group, the layers from
@@ -907,6 +924,7 @@ void CSystem32Video::ComputeMixer(uint8_t enablemask, Mixer &m) const
   const uint16_t *mixer = m_mem.mixerControl[m_screen];
   const bool blendenable = BIT(mixer[0x4E / 2], 11);
   m.blendfactor = (mixer[0x4E / 2] >> 8) & 7;
+  m.penPriority = BIT(mixer[0x4E / 2], 12);
 
   for (int i = 0; i < 3; i++)
   {
@@ -939,6 +957,7 @@ void CSystem32Video::ComputeMixer(uint8_t enablemask, Mixer &m) const
       l.mixshift = (reg >> 8) & 3;
       l.blendmask = blendenable ? uint8_t((mixer[0x30 / 2 + laynum] >> 6) & 0xFF) : 0;
       l.sprblendmask = SpriteBlend(mixer[0x30 / 2 + laynum] & 0x3F);
+      l.sprabove = SpriteAbove(blendenable, mixer[0x30 / 2 + laynum]);
       l.coloroffs = ColorOffsets(mixer, BIT(mixer[0x3E / 2], laynum), BIT(mixer[0x30 / 2 + laynum], 14));
     }
   }
@@ -950,6 +969,7 @@ void CSystem32Video::ComputeMixer(uint8_t enablemask, Mixer &m) const
     l.mixshift = (mixer[0x2C / 2] >> 8) & 3;
     l.blendmask = 0;
     l.sprblendmask = 0;
+    l.sprabove = 0;
     l.coloroffs = ColorOffsets(mixer, BIT(mixer[0x3E / 2], 8), BIT(mixer[0x3E / 2], 14));
   }
   std::stable_sort(layersort, layersort + numlayers, [](const MixerLayer &a, const MixerLayer &b) { return a.effpri > b.effpri; });
@@ -973,6 +993,7 @@ void CSystem32Video::ComputeMixer(uint8_t enablemask, Mixer &m) const
     s.mixshift = (mixer[group] >> 8) & 3;
     s.blendmask = 0;
     s.sprblendmask = 0;
+    s.sprabove = uint8_t(priority + 1);
     s.coloroffs = ColorOffsets(mixer, BIT(mixer[0x3E / 2], 6), BIT(mixer[0x4C / 2], 15));
   }
 }
@@ -1074,6 +1095,24 @@ void CSystem32Video::MixLine(int y, int width, const uint16_t *const layers[NUM_
     int firstpix = 0, shadow = 0;
     const MixerLayer *first = findPixel(&m.order[sprgroup][0], x, sprpix, firstpix, shadow);
 
+    // Pen priority (mixer 4E bit 12; MAME doesn't draw it): a tilemap layer's
+    // pens 8-F beat the sprites of its own priority, which otherwise win the
+    // tie. Rad Mobile sets it while driving: its mirror is NBG0, the frame and
+    // buttons pens 8-F and the glass pen 1, at the priority of the cars seen in
+    // it (group 0), and the cars are clipped to a rectangle that takes in the
+    // frame's top edge and the buttons. On the PCB the rounded frame covers the
+    // cars. No other game sets the bit in its attract mode.
+    if (m.penPriority && first->index == SPRITES)
+    {
+      int lp = 0, ls = 0;
+      const MixerLayer *l = findPixel(first + 1, x, sprpix, lp, ls);
+      if (l->index < SPRITES && (l->effpri >> 3) == (first->effpri >> 3) && (lp & 8))
+      {
+        first = l;
+        firstpix = lp;
+      }
+    }
+
     // an opaque pen 0 replaces the background colour but keeps the background's
     // colour offset and blending (none); the blend below uses the same under[x],
     // the highest priority opaque pen 0 even when it is above the first layer
@@ -1092,6 +1131,20 @@ void CSystem32Video::MixLine(int y, int width, const uint16_t *const layers[NUM_
       if (BIT(first->blendmask, laynum) && (laynum != SPRITES || BIT(first->sprblendmask, sprgroup)))
       {
         secondpix = (laynum == BACKGROUND && under[x] != 0xFFFF) ? m_mem.paletteRAM[m_screen][under[x]] : LayerColor(*second, secondpix);
+        rgbdelta = m.rgboffs[second->coloroffs];
+        r = (r * (7 - m.blendfactor) + (((secondpix >> 0) & 0x1F) + rgbdelta[0]) * (m.blendfactor + 1)) >> 3;
+        g = (g * (7 - m.blendfactor) + (((secondpix >> 5) & 0x1F) + rgbdelta[1]) * (m.blendfactor + 1)) >> 3;
+        b = (b * (7 - m.blendfactor) + (((secondpix >> 10) & 0x1F) + rgbdelta[2]) * (m.blendfactor + 1)) >> 3;
+      }
+    }
+    else if (first->index == SPRITES)
+    {
+      // a sprite above a layer that blends with sprites of its priority (SpriteAbove)
+      int secondpix = 0;
+      const MixerLayer *second = findPixel(first + 1, x, sprpix, secondpix, shadow);
+      if (second->index < SPRITES && second->sprabove == first->sprabove)
+      {
+        secondpix = LayerColor(*second, secondpix);
         rgbdelta = m.rgboffs[second->coloroffs];
         r = (r * (7 - m.blendfactor) + (((secondpix >> 0) & 0x1F) + rgbdelta[0]) * (m.blendfactor + 1)) >> 3;
         g = (g * (7 - m.blendfactor) + (((secondpix >> 5) & 0x1F) + rgbdelta[1]) * (m.blendfactor + 1)) >> 3;
@@ -1176,7 +1229,7 @@ void CSystem32Video::DrawFrame(int screen, std::vector<uint32_t> &image, int &wi
     for (int i = 0; i < mixer.numEntries; i++)
       if (mixer.order[0][i].index != SPRITES)
         layerInfo[mixer.order[0][i].index] = &mixer.order[0][i];
-    gpu->layers.assign(size_t(System32GPUFrame::NUM_LAYERS) * width * HEIGHT, 0);
+    gpu->layers.assign(size_t(System32GPUFrame::NUM_SLICES) * width * HEIGHT, 0);
   }
 
   static uint16_t lines[NUM_LAYERS][MAX_WIDTH];
@@ -1222,6 +1275,7 @@ void CSystem32Video::DrawFrame(int screen, std::vector<uint32_t> &image, int &wi
         continue;
       const int slice = (laynum == BACKGROUND) ? System32GPUFrame::BACKGROUND_SLICE : laynum;
       uint32_t *dst = &gpu->layers[(size_t(slice) * HEIGHT + y) * width];
+      uint32_t *penflags = &gpu->layers[(size_t(System32GPUFrame::PENFLAGS_SLICE) * HEIGHT + y) * width];
       for (int x = 0; x < width; x++)
       {
         const int pix = layers[laynum][x] & 0x1FFF;
@@ -1229,6 +1283,8 @@ void CSystem32Video::DrawFrame(int screen, std::vector<uint32_t> &image, int &wi
           continue;
         const uint16_t c = (laynum == BACKGROUND && under[x] != 0xFFFF) ? m_mem.paletteRAM[screen][under[x]] : LayerColor(*layerInfo[laynum], pix);
         dst[x] = 0xFF000000 | (uint32_t((c & 0x1F) << 3) << 16) | (uint32_t(((c >> 5) & 0x1F) << 3) << 8) | uint32_t(((c >> 10) & 0x1F) << 3);
+        if (laynum != BACKGROUND && (pix & 8))
+          penflags[x] |= (1u << slice) << 16;   // (red)
       }
     }
   }
@@ -1278,8 +1334,14 @@ void CSystem32Video::DrawFrame(int screen, std::vector<uint32_t> &image, int &wi
         int *o = gpu->order[group * 8 + i];
         o[0] = valid ? (l.index == BACKGROUND ? System32GPUFrame::BACKGROUND_SLICE : l.index == SPRITES ? System32GPUFrame::SPRITES : l.index) : System32GPUFrame::BACKGROUND_SLICE;
         o[1] = valid ? l.palbase : 0;
-        o[2] = valid ? (l.mixshift | (l.coloroffs << 4) | (l.sprblendmask << 8)) : 0;
-        o[3] = valid ? l.blendmask : 0;
+        o[2] = valid ? (l.mixshift | (l.coloroffs << 4) | (l.sprblendmask << 8) | (l.sprabove << 24)) : 0;
+        // pen priority applies to the layers at the priority of the group's sprites
+        int sprpri = -1;
+        for (int j = 0; j < mixer.numEntries; j++)
+          if (mixer.order[group][j].index == SPRITES)
+            sprpri = mixer.order[group][j].effpri >> 3;
+        const bool penpri = mixer.penPriority && l.index < SPRITES && (l.effpri >> 3) == sprpri;
+        o[3] = valid ? (l.blendmask | (penpri ? 0x100 : 0)) : 0;
       }
     gpu->groupShift = mixer.groupShift;
     gpu->groupMask = mixer.groupMask;
