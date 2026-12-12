@@ -79,7 +79,7 @@ jobs:
       - name: Build
         run: make -f Makefiles/${{ matrix.makefile }} release
       - name: Validate
-        run: ${{ matrix.builddir }}/supermodel${{ matrix.outfile_ext }} -print-games
+        run: ${{ matrix.builddir }}/supermodel${{ matrix.outfile_ext }} -list-games
       - name: Create Distributions
         id: vars
         run: |
