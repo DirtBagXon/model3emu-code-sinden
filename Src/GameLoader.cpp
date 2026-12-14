@@ -1135,7 +1135,7 @@ void GameLoader::ChooseGameInZipArchive(std::string *chosen_game, bool *missing_
       {
         ErrorLog("Cannot find unknown game '%s'. Is it defined in '%s'?", chosen_game->c_str(), m_xml_filename.c_str());
       } else {
-        ErrorLog("Complete '%s' Model 3 game not found in '%s'.", chosen_game->c_str(), zipfilename.c_str());
+        ErrorLog("Complete '%s' game not found in '%s'.", chosen_game->c_str(), zipfilename.c_str());
       }
       chosen_game->clear();
     }
