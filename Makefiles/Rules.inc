@@ -138,21 +138,45 @@ SRC_FILES = \
 	Src/NamcoSystem22/NamcoSystem22Video.cpp \
 	Src/NamcoSystem22/NamcoSystem22Link.cpp \
 	Src/NamcoSystem22/NamcoSystem22Poly.cpp \
+	Src/NamcoSystem21/NamcoSystem21.cpp \
+	Src/NamcoSystem21/NamcoSystem21Video.cpp \
+	Src/NamcoSystem21/NamcoSystem21WinRun.cpp \
+	Src/NamcoSystem23/NamcoSystem23.cpp \
+	Src/NamcoSystem23/NamcoSystem23Poly.cpp \
+	Src/NamcoSystem23/NamcoFCA1.cpp \
+	Src/NamcoSystem23/NamcoGMEN.cpp \
+	Src/NamcoSystem23/NamcoAMC.cpp \
+	Src/NamcoSystem23/NamcoTSSIO.cpp \
 	Src/CPU/V60/V60.cpp \
 	Src/CPU/V60/V60Disasm.cpp \
 	Src/CPU/M37710/M37710.cpp \
 	Src/CPU/M37710/M37710Disasm.cpp \
 	Src/CPU/TMS32025/TMS32025.cpp \
 	Src/CPU/TMS32025/TMS32025Disasm.cpp \
+	Src/CPU/M740/M740.cpp \
+	Src/CPU/HD63705/HD63705.cpp \
+	Src/CPU/MIPS3/R4650.cpp \
+	Src/CPU/H8/H8.cpp \
+	Src/CPU/H8/H8Periph.cpp \
+	Src/CPU/H8/H83002.cpp \
+	Src/CPU/H8/H83334.cpp \
+	Src/CPU/F2MC16/F2MC16.cpp \
+	Src/CPU/F2MC16/MB90611A.cpp \
+	Src/CPU/M6809/M6809.cpp \
 	Src/CPU/V25/V25.cpp \
 	Src/CPU/MB86233/MB86233.cpp \
 	Src/CPU/MB86233/MB86233Disasm.cpp \
 	Src/Sound/C352.cpp \
+	Src/Sound/C140.cpp \
+	Src/Sound/YM2151.cpp \
 	Src/Sound/MultiPCM.cpp \
 	Src/Graphics/Model1Render.cpp \
 	Src/Graphics/System32Render.cpp \
 	Src/Graphics/NamcoSystem22Render.cpp \
+	Src/Graphics/NamcoSystem21Render.cpp \
+	Src/Graphics/NamcoSystem23Render.cpp \
 	Src/Pkgs/ymfm/ymfm_opn.cpp \
+	Src/Pkgs/ymfm/ymfm_opm.cpp \
 	Src/Pkgs/ymfm/ymfm_adpcm.cpp \
 	Src/Pkgs/ymfm/ymfm_ssg.cpp \
 	Src/Model2/Model2.cpp \

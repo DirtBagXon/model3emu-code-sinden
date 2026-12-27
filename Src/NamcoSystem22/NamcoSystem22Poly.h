@@ -23,8 +23,8 @@
  *
  * Namco System 22 polygons: the slave DSP's work (the display list into
  * transformed, lit quads: MAME simulates it) and the render device (quads
- * sorted by depth, drawn back to front with texture, fog and shading). A
- * software renderer for now. See NamcoSystem22Poly.cpp.
+ * sorted by depth, drawn back to front with texture, fog and shading), in
+ * software or as lists for the GPU renderer. See NamcoSystem22Poly.cpp.
  */
 
 #ifndef INCLUDED_NAMCOSYSTEM22POLY_H
@@ -87,6 +87,17 @@ namespace NamcoSystem22
     // pens, texture tiles and tilemap; empties the scene
     void BuildGPU(GPUFrame &gpu);
 
+    // The textures: the pen at x (0-FFF), y (0-FFF, | bank << 12), through the tilemap
+    uint8_t TexturePen(uint32_t x, uint32_t y) const
+    {
+      const uint32_t tileId = (y << 4 & 0xFFF00) | (x >> 4);
+      const uint32_t pixel = m_ayxToPixel[uint32_t(m_tileAttr[tileId]) << 8 | (y << 4 & 0xF0) | (x & 0xF)];
+      return m_mem.textile[size_t(m_tilemap[tileId]) << 8 | pixel];
+    }
+
+    // Each 16x16 pixels' tile | attributes << 16
+    const std::vector<uint32_t> &Tilemap() const { return m_tileCombined; }
+
     // Wide screen (the GPU renderer): viewports at the screen's left or right
     // edge reach this many native pixels further (CNamcoSystem22Render::WideExtension)
     void SetWideExtension(int nativePixels) { m_wideExtension = nativePixels; }
@@ -98,14 +109,39 @@ namespace NamcoSystem22
     float WideRight(int right) const { return (m_wideExtension > 0 && right >= SCREEN_WIDTH - 1) ? float(right + m_wideExtension) : float(right); }
 
     struct Vertex { float x, y, z; int u, v; int bri; };   // (u, v: 0-FFF; bri: 0-FF)
+
+    // (a quad, and one more for each side of the window and the near plane)
+    static constexpr int MAX_CORNERS = 4 + 5;
+
+    // A corner in view space, after clipping
+    struct ClippedCorner
+    {
+      double x;
+      double y;
+      double z;
+      double u;
+      double v;
+      double bri;
+    };
+
+    // A corner on the screen. p: 1/z, and u, v and brightness less the first
+    // corner's (Quad::base), over z
+    struct ScreenCorner
+    {
+      float x;
+      float y;
+      float p[4];
+    };
+
     struct Quad
     {
       uint32_t zsort;
       uint32_t seq;           // (equal depths: the last one first, as MAME's)
       int cmode, textureBank, color;
       int czValue, czType, czAdjust, objectFlags;
-      bool direct;
-      Vertex v[4];
+      int corners;
+      ScreenCorner corner[MAX_CORNERS];
+      float base[3];          // u, v and brightness (+ 0.5, as MAME's) at the quad's first corner
       int vx, vy, vu, vd, vl, vr;   // the viewport
       int sprite;             // (Super 22) >= 0: not a quad but m_sprites[sprite]
     };
@@ -129,6 +165,7 @@ namespace NamcoSystem22
     SuperMixer ReadSuperMixer() const;
     void RecalcCZ();
     void DrawSprite(const Sprite &s, const SuperMixer &mix, uint32_t depth);
+    void AddGPUPolygon(GPUFrame &gpu, GPUVertex &gv, const ScreenCorner *corner, int corners);
     void AddGPUSprite(GPUFrame &gpu, const Sprite &s, const SuperMixer &mix, uint32_t depth);
     uint16_t SpriteWord(unsigned index) const { return uint16_t(m_mem.spriteRAM[index * 2] << 8 | m_mem.spriteRAM[index * 2 + 1]); }
     uint16_t AttrWord(unsigned index) const { return uint16_t(m_mem.attributeRAM[index * 2] << 8 | m_mem.attributeRAM[index * 2 + 1]); }
@@ -140,6 +177,7 @@ namespace NamcoSystem22
     void HandlePrimitive(const int32_t *src, int code);  // 200002
     void BlitPolyObject(int code, float m[4][4]);
     void BlitQuads(int addr, int len, float m[4][4]);
+    int ClipToWindow(const Vertex (&v)[4], int wideExtension, ClippedCorner *out) const;
     void BlitSingleQuad(uint32_t color, uint32_t addr, float m[4][4], int polyshift, int flags, int packetFormat);
     void RegisterNormals(int addr, float m[4][4]);
     void ApplyReflection(float m[4][4]) const;

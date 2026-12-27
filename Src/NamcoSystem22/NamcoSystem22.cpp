@@ -65,8 +65,10 @@
  */
 
 #include "NamcoSystem22/NamcoSystem22.h"
+#include "NamcoSystem22/NamcoTextureDump.h"
 #include "Graphics/NamcoSystem22Render.h"
 #include "Graphics/SuperAA.h"
+#include "GameInfo.h"
 #include "ROMSet.h"
 #include "BlockFile.h"
 #include "Inputs/Inputs.h"
@@ -76,13 +78,11 @@
 #include "OSD/RefreshRate.h"
 #include "OSD/Outputs.h"
 #include "Util/MemoryDump.h"
-#include "Util/BMPFile.h"
-#include "Util/Format.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <iostream>
 #include <set>
+#include <string>
 
 namespace
 {
@@ -2673,7 +2673,7 @@ Result CNamcoSystem22::Init(const Game &game, const ROMSet &rom_set)
   // the link: to the next machine with the network on (the Network options,
   // as the Model 1, 2 and 3 boards)
   if (game.netboard_present)
-    m_link.Init(m_server, m_config["AddressOut"].ValueAs<std::string>(), uint16_t(m_config["PortOut"].ValueAs<unsigned>()),
+    m_link.Init(m_server, LinkTypes::System22Link, m_config["AddressOut"].ValueAs<std::string>(), uint16_t(m_config["PortOut"].ValueAs<unsigned>()),
                 m_config["NetFrameSync"].ValueAsDefault<bool>(true));
   m_outL.assign(MAX_SAMPLES_PER_FRAME, 0.0f);
   m_outR.assign(MAX_SAMPLES_PER_FRAME, 0.0f);
@@ -2693,18 +2693,7 @@ Result CNamcoSystem22::Init(const Game &game, const ROMSet &rom_set)
   std::set<std::string> extra_hw;
   if (game.netboard_present)
     extra_hw.insert("Link (C139)");
-  if (!game.version.empty())
-    std::cout << "    Title:          " << game.title << " (" << game.version << ")" << std::endl;
-  else
-    std::cout << "    Title:          " << game.title << std::endl;
-  std::cout << "    ROM Set:        " << game.name << std::endl;
-  std::cout << "    Developer:      " << game.manufacturer << std::endl;
-  std::cout << "    Year:           " << game.year << std::endl;
-  std::cout << "    Hardware:       " << Game::SteppingName(game.stepping) << std::endl;
-  if (extra_hw.empty())
-    extra_hw.insert("None");
-  std::cout << "    Extra Hardware: " << Util::Format(", ").Join(extra_hw) << std::endl;
-  std::cout << std::endl;
+  PrintGameInfo(game, extra_hw);
 
   InfoLog("Namco System 22: %s initialized.", game.title.c_str());
   return Result::OKAY;
@@ -2716,49 +2705,13 @@ CNamcoSystem22::CNamcoSystem22(Util::Config::Node &config, CInputs *inputs, COut
     m_outputs(outputs),
     m_server(server)
 {
-  memset(&m_68K, 0, sizeof(m_68K));
 }
 
-/*
- * The tiles are in the ROMs, so the files are the same each time. Each tile
- * is 8-bit pens (the polygon or the sprite gives the palette), shown as gray
- * levels. Sprite pen FF is transparent.
- */
+// The textures are in the ROMs, so the files are the same each time
 void CNamcoSystem22::DumpTextures(void) const
 {
-  auto dump = [](const char *name, const char *file, const std::vector<uint8_t> &rom, int tileSize, bool transparentFF)
-  {
-    constexpr int width = 4096;
-    const int tilesPerRow = width / tileSize;
-    const size_t tileBytes = size_t(tileSize) * tileSize;
-    const size_t numTiles = rom.size() / tileBytes;
-    if (numTiles == 0)
-      return;
-    const int height = int((numTiles + tilesPerRow - 1) / tilesPerRow) * tileSize;
-    std::vector<uint8_t> image(size_t(width) * height * 4, 0);
-    for (size_t tile = 0; tile < numTiles; tile++)
-    {
-      const int x0 = int(tile % tilesPerRow) * tileSize;
-      const int y0 = int(tile / tilesPerRow) * tileSize;
-      const uint8_t *src = &rom[tile * tileBytes];
-      for (int y = 0; y < tileSize; y++)
-      {
-        uint8_t *dest = &image[(size_t(y0 + y) * width + x0) * 4];
-        for (int x = 0; x < tileSize; x++)
-        {
-          const uint8_t pen = *src++;
-          *dest++ = pen;
-          *dest++ = pen;
-          *dest++ = pen;
-          *dest++ = transparentFF && pen == 0xFF ? 0 : 0xFF;
-        }
-      }
-    }
-    if (!Util::WriteSurfaceToBMP<Util::RGBA8>(file, image.data(), width, height, false))   // returns true on error
-      printf("Wrote %s to '%s'\n", name, file);
-  };
-  dump("texture tiles", "textures.bmp", m_textileROM, 16, false);
-  dump("sprite tiles", "sprites.bmp", m_spriteROM, 32, true);   // (Super 22 only)
+  NamcoTextureDump::WriteBanks(m_polygons.Tilemap(), [this](uint32_t x, uint32_t y) { return m_polygons.TexturePen(x, y); });
+  NamcoTextureDump::WriteSprites(m_spriteROM);   // (Super 22 only)
 }
 
 CNamcoSystem22::~CNamcoSystem22(void)
