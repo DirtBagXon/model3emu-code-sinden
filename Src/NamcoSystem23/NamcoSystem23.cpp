@@ -330,12 +330,14 @@ uint16_t CNamcoSystem23::Read16(uint32_t addr)
       // messages, labels and speed never appeared. The line interrupt counts
       // from the same place (see RunLine), as on System 22's C361, and the
       // games set it to half the count they want.
-      SetCause(IRQ_C361, false);
+      SetCause(IRQ_C361 | C361_LINE_FLAG, false);
       return uint16_t((m_line + TOTAL_LINES - VISIBLE_LINES) % TOTAL_LINES);
-    case 0xC:     // vblank (MAME's c361_vblank_r)
+    case 0xC:     // vblank, or the line interrupt's (MAME's c361_vblank_r)
     {
-      const uint16_t data = ((m_irqCause & IRQ_C361) || m_line >= VISIBLE_LINES) ? 1 : 0;
-      SetCause(IRQ_C361, false);
+      // Time Crisis II's handler acknowledges the interrupt (0100005C on Super
+      // System 23), then puts the text layer's scroll back only if this is 1
+      const uint16_t data = ((m_irqCause & C361_LINE_FLAG) || m_line >= VISIBLE_LINES) ? 1 : 0;
+      SetCause(IRQ_C361 | C361_LINE_FLAG, false);
       return data;
     }
     default:
@@ -1085,7 +1087,7 @@ void CNamcoSystem23::RunLine(int line)
   if (m_c361Armed && line == c361Line)
   {
     m_c361Armed = false;
-    SetCause(IRQ_C361, m_c361Line != 0x1FF);
+    SetCause(IRQ_C361 | C361_LINE_FLAG, m_c361Line != 0x1FF);
   }
   // the text layer's x scroll, line by line
   if (line < VISIBLE_LINES)
@@ -1331,6 +1333,11 @@ void CNamcoSystem23::UpdateInputs()
   // cabinet's two boards need different ones, or the game shows LINK
   // MALFUNCTION 2
   in.linkRight = m_linkRight;
+  // Crisis Zone's gun has a motor, with a sensor that must be on while it runs.
+  // Off for 10 frames of firing, the game saves a fault, and shows MOTOR ERROR
+  // the next time the test menu is left. It never needs it off (MAME has it
+  // always on too).
+  in.motorSensor = m_evo2;
   // the gun: Supermodel's range ([150,651] x [80,465]) scaled to MAME's (91-824
   // x 38-285, tuned for a CRT); at an edge of it, or with the off-screen
   // input, it's off screen
