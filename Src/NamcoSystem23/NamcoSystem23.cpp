@@ -1089,7 +1089,7 @@ void CNamcoSystem23::RunLine(int line)
   {
     m_link.FrameSync();   // (the frames sent this frame, to and from the other machines)
     m_vblankActive = true;
-    m_gmenBoard.VBlank();
+    m_gmenBoard.VBlank(FRAME_HZ);
     SetCause(IRQ_VBLANK, true);
     m_subPortB |= 0x80;
     if (m_subRunning)
@@ -1854,7 +1854,8 @@ void CNamcoSystem23::SaveState(CBlockFile *SaveState)
 
 void CNamcoSystem23::LoadState(CBlockFile *SaveState)
 {
-  if (SaveState->FindBlock(s_stateBlock) != Result::OKAY)
+  const bool boardFound = !m_raceOn || CNamcoGMEN::IsInState(SaveState);
+  if (!boardFound || SaveState->FindBlock(s_stateBlock) != Result::OKAY)
   {
     ErrorLog("Unable to load Namco System 23 state. Save state file is corrupt or from an older version.");
     return;
@@ -2181,6 +2182,7 @@ Result CNamcoSystem23::Init(const Game &game, const ROMSet &rom_set)
   m_sub.Init(&m_subHost);
   m_sub.SetSCIExternalClock(0, double(SUB_CLOCK) / (14745600.0 / 8.0));
   m_c352.SetROM(m_c352ROM.data(), m_c352ROM.size());
+  m_c352.SetRearFollowsFront(true);   // (MixAudio adds them. Race On! has the front in reverse)
   m_outL.assign(MAX_SAMPLES_PER_FRAME, 0.0f);
   m_outR.assign(MAX_SAMPLES_PER_FRAME, 0.0f);
   m_outRL.assign(MAX_SAMPLES_PER_FRAME, 0.0f);

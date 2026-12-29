@@ -790,6 +790,80 @@ To change the region, enter Test mode and press P1 Start, P1 Start, Service, P1
 Start, Service, Test.
 
 
+Namco System 22 Games (Linked Play)
+-----------------------------------
+
+'Ace Driver', 'Ace Driver: Victory Lap', 'Cyber Commando', 'Cyber Cycles', 'Rave
+Racer', 'Ridge Racer 2' and 'Tokyo Wars' can be linked.  Turn on the network in
+each copy of Supermodel (option '-net', or in the settings), and make a ring of
+them: each one's outgoing address and port ('-address-out', '-port-out') are the
+next one's address and incoming port ('-port-in').  For two copies on the same
+computer:
+
+  Supermodel raverace.zip -net -port-in=1970 -port-out=1971
+  Supermodel raverace.zip -net -port-in=1971 -port-out=1970
+
+On the same computer, each needs a folder of its own, for its settings.
+
+Then give each machine a number of its own in the Test menu, under GAME
+OPTIONS.  The bottom line of most menus says which controls to use.
+
+  Ace Driver,     PCB ID NUMBER.  Kept when you leave Test mode.
+  Victory Lap
+  Cyber Commando  CPU NO. (the gun trigger changes it, the missile button leaves
+                  the page).  Answer Yes! when the game asks if you want to
+                  fight a challenger.
+  Cyber Cycles    ID NUMBER.
+  Rave Racer      CPU NUMBER (the wheel chooses, the gas pedal selects).  Kept
+                  when you leave the page with EXIT.
+  Ridge Racer 2   CPU NO.
+  Tokyo Wars      ID NO., and the TEAM COLOR (the right trigger changes them).
+
+Machines with the same number do not see each other.  Give each one another car,
+color or team as well.
+
+
+Ridge Racer (Three Monitor Version)
+-----------------------------------
+
+This cabinet has a board for each of its three screens.  Run a copy of
+Supermodel for each one, linked as above, with the environment variable
+SUPERMODEL_NAMCOSYSTEM22_SCREEN set to 'left' or 'right' for the sides.  Without
+it, a copy is the center screen, which has the controls and can also be played
+alone.
+
+On Windows, with all three on the same computer, each from a folder of its own:
+
+  Center:  Supermodel ridgerac3m.zip -net -port-in=1970 -port-out=1971
+
+  Left:    set SUPERMODEL_NAMCOSYSTEM22_SCREEN=left
+           Supermodel ridgerac3m.zip -net -port-in=1971 -port-out=1972
+
+  Right:   set SUPERMODEL_NAMCOSYSTEM22_SCREEN=right
+           Supermodel ridgerac3m.zip -net -port-in=1972 -port-out=1970
+
+On three computers, each one's '-address-out' is the address of the next: the
+left's for the center, the right's for the left, and the center's for the right.
+They can all use the same port.  If they are 192.168.1.10 (center), 192.168.1.11
+(left) and 192.168.1.12 (right):
+
+  Center:  Supermodel ridgerac3m.zip -net -port-in=1970 -port-out=1970
+             -address-out=192.168.1.11
+
+  Left:    set SUPERMODEL_NAMCOSYSTEM22_SCREEN=left
+           Supermodel ridgerac3m.zip -net -port-in=1970 -port-out=1970
+             -address-out=192.168.1.12
+
+  Right:   set SUPERMODEL_NAMCOSYSTEM22_SCREEN=right
+           Supermodel ridgerac3m.zip -net -port-in=1970 -port-out=1970
+             -address-out=192.168.1.10
+
+(Each 'Supermodel' command is one line.)  Use the same version of Supermodel on
+all of them, and allow it through each one's firewall.  The machines wait for
+each other at every frame, so a wired network is best.  The link has no
+password: do not open its port to the Internet.
+
+
 Sega Rally 2
 ------------
 
