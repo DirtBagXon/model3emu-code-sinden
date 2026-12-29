@@ -24,9 +24,13 @@
  * Namco System 23's 3D: the C435 (geometry: matrices, vectors, the render
  * list) and the polygon renderer (the C417/C412/C421 side: point ROM models,
  * texture tiles, Gouraud shading, the depth sort). A port of MAME's
- * namco/namcos23.cpp (c435_*, render_*, namcos23_renderer; BSD-3-Clause,
- * Ville Linde, Olivier Galibert, R. Belmont and others), with its own
+ * namco/namcos23.cpp (c435_*, render_*, namcos23_renderer), with its own
  * rasterizer in place of MAME's poly_manager.
+ *
+ * Based on original work by R. Belmont, Ryan Holtz, Phil Stroffolino and
+ * Olivier Galibert in MAME. Portions Copyright (c) R. Belmont, Ryan Holtz,
+ * Phil Stroffolino and Olivier Galibert, used under the BSD 3-Clause License:
+ * see Docs/README.txt.
  */
 
 #ifndef INCLUDED_NAMCOSYSTEM23POLY_H
@@ -65,6 +69,16 @@ struct NamcoSystem23GPUSpriteVertex
 struct NamcoSystem23GPUList
 {
   std::vector<NamcoSystem23GPUVertex> vertices;   // triangles
+
+  // The vertices in runs, in order: the polygons of a run all go over the text
+  // layer, or all under it
+  struct Run
+  {
+    size_t end;       // the vertex after its last
+    bool overText;
+  };
+  std::vector<Run> runs;
+
   std::vector<NamcoSystem23GPUSpriteVertex> sprites;   // triangles, the sprite on top first
   uint32_t fadeColor = 0;                    // 0xRRGGBB, the sprites' (a polygon has its own)
   uint32_t fogColor = 0;                     // 0xRRGGBB
@@ -143,6 +157,10 @@ public:
   void DrawSpritesOverText(uint32_t *image);
   static constexpr int MAX_SPRITES = 0x280;
 
+  // (the software renderer) whether what is seen of the 3D at a pixel goes over
+  // the text layer
+  bool OverText(int x, int y) const { return m_overText[size_t(y) * WIDTH + size_t(x)] != 0; }
+
   // Wide screen (the GPU renderer): viewports at the screen's left and right
   // edges reach this many native pixels further (CNamcoSystem23Render::WideExtension)
   void SetWideExtension(int nativePixels) { m_wideExtension = nativePixels; }
@@ -188,7 +206,15 @@ private:
     bool flipY;
     bool halfDepth;   // the viewport's sort mode: see SortDepth
     float vpFov;
-    struct { uint16_t model, model2; int16_t m[9]; int32_t v[3]; float scaling; bool transpose; int32_t lightVector[3]; } model;
+    struct
+    {
+      uint16_t model, model2;
+      int16_t m[9];
+      int32_t v[3];
+      int16_t scale[3];   // along the model's own x, y and z: 0x4000 for 1
+      bool transpose;
+      int32_t lightVector[3];
+    } model;
     uint16_t direct[28];
     struct { uint32_t type, h, pal, zbias, i[4], u[4], v[4], x[4], y[4], z[4]; } immediate;
   };
@@ -275,6 +301,7 @@ private:
   void RenderImmediate(const RenderEntry &re);
   void RenderDirect(const RenderEntry &re);
   void EmitGPU(const Poly &p);
+  static bool OverText(const RenderData &rd);
   void DrawPolygon(const Poly &p);
   void DrawSpan(const Poly &p, int y, int x0, int x1, const double *pStart, const double *dpdx);
   // the sprites
@@ -311,7 +338,17 @@ private:
   int16_t m_spm[9] = {};
   int32_t m_spv[3] = {};
   int32_t m_lightVector[3] = {};
-  uint16_t m_scaling = 0x4000, m_tx = 0, m_ty = 0, m_absolutePriority = 0, m_modelBlendFactor = 0, m_palette = 0, m_lightPower = 0, m_lightAmbient = 0;
+  uint16_t m_absolutePriority = 0;    // command 4.1
+  uint16_t m_tx = 0;                  // 4.2
+  uint16_t m_ty = 0;                  // 4.3
+  int16_t m_scaleX = 0x4000;          // 4.4: or the scale of all three axes
+  int16_t m_scaleY = 0;               // 4.5
+  int16_t m_scaleZ = 0;               // 4.9
+  uint16_t m_scaleMode = 0;           // 4.A: bit 15, a scale for each axis (see RenderCommand)
+  uint16_t m_modelBlendFactor = 0;    // 4.5 as well
+  uint16_t m_palette = 0;             // 4.6
+  uint16_t m_lightPower = 0;          // 4.7
+  uint16_t m_lightAmbient = 0;        // 4.8
   int16_t m_vpOffsetX = 0, m_vpOffsetY = 0;
   uint8_t m_vpLayer = 0;
   bool m_vpFlipX = false;
@@ -347,6 +384,8 @@ private:
   std::vector<SpritePixel> m_spriteLayer;
   std::vector<int> m_polyAtPixel;       // the polygon seen at each pixel: its place in the drawing order, from 1 (0: none)
   int m_drawing = 0;                    // the one being drawn
+
+  std::vector<uint8_t> m_overText;      // see OverText()
 
   // the render list (being made) and the polygons
   std::vector<RenderEntry> m_entries;   // the list being built

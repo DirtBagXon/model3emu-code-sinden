@@ -24,6 +24,11 @@
  * Namco System 23's 3D. See NamcoSystem23Poly.h. The functions follow MAME's of
  * the same purpose (c435_*, render_*, namcos23_renderer::*).
  *
+ * Based on original work by R. Belmont, Ryan Holtz, Phil Stroffolino and
+ * Olivier Galibert in MAME. Portions Copyright (c) R. Belmont, Ryan Holtz,
+ * Phil Stroffolino and Olivier Galibert, used under the BSD 3-Clause License:
+ * see Docs/README.txt.
+ *
  * The C435 takes commands of 16-bit words. The first word gives the kind and
  * the length: 0.x matrix and vector operations, 4.x settings (4.f: a "state"
  * entry: an immediate polygon, the interrupt, the viewport, the clip planes),
@@ -111,9 +116,21 @@ void CNamcoSystem23Poly::Reset()
   memset(m_matrices, 0, sizeof(m_matrices));
   memset(m_vectors, 0, sizeof(m_vectors));
   memset(m_lightVector, 0, sizeof(m_lightVector));
-  m_scaling = 0x4000;
-  m_tx = m_ty = m_absolutePriority = m_modelBlendFactor = m_palette = m_lightPower = m_lightAmbient = 0;
-  m_vpOffsetX = m_vpOffsetY = 0;
+
+  m_absolutePriority = 0;
+  m_tx = 0;
+  m_ty = 0;
+  m_scaleX = 0x4000;
+  m_scaleY = 0;
+  m_scaleZ = 0;
+  m_scaleMode = 0;
+  m_modelBlendFactor = 0;
+  m_palette = 0;
+  m_lightPower = 0;
+  m_lightAmbient = 0;
+
+  m_vpOffsetX = 0;
+  m_vpOffsetY = 0;
   m_vpLayer = 0;
   m_vpFlipX = false;
   m_vpFlipY = false;
@@ -233,11 +250,16 @@ void CNamcoSystem23Poly::PIOWrite(uint16_t data)
     case 0x0100: m_absolutePriority = m_buffer[1]; break;
     case 0x0200: m_tx = m_buffer[1]; break;
     case 0x0300: m_ty = m_buffer[1]; break;
-    case 0x0400: if ((h & 0xFF) == 1) m_scaling = m_buffer[1]; break;
-    case 0x0500: m_modelBlendFactor = m_buffer[1]; break;
+    case 0x0400: m_scaleX = int16_t(m_buffer[1]); break;
+    case 0x0500:   // the use is up to the model command: its bit 7 scales, its bit 8 blends
+      m_scaleY = int16_t(m_buffer[1]);
+      m_modelBlendFactor = m_buffer[1];
+      break;
     case 0x0600: m_palette = m_buffer[1]; break;
     case 0x0700: m_lightPower = m_buffer[1]; break;
     case 0x0800: m_lightAmbient = m_buffer[1]; break;
+    case 0x0900: m_scaleZ = int16_t(m_buffer[1]); break;
+    case 0x0A00: m_scaleMode = m_buffer[1]; break;
     case 0x0F00: StateSet(); break;
     default: break;
     }
@@ -606,11 +628,38 @@ void CNamcoSystem23Poly::RenderCommand()   // 8
   re->bit13 = (m_buffer[0] >> 13) & 1;
   re->model.model = m_buffer[1];
   re->model.model2 = (size == 4) ? m_buffer[2] : 0;
-  // The scale is signed, 0x4000 for 1. Downhill Bikers shrinks each speck of
-  // the dust behind the wheels through 0 to 0xE9D8 and 0xFB0F, -0.35 and
-  // -0.07: tiny specks (mirrored) on a real board, and 3.65 and 3.92 times
-  // as big, the size of the bike, if the value is taken as unsigned
-  re->model.scaling = ((m_buffer[0] >> 7) & 1) ? float(int16_t(m_scaling) / 16384.0) : 1.0f;
+  // The scale is signed, 0x4000 for 1. With bit 8 the model is a blend of two,
+  // and commands 4.4 and 4.5 are how much of each (they add up to 1), so it isn't
+  // scaled, even with bit 7. Downhill Bikers sets both for the dust behind the
+  // wheels, with weights like -0.53 and 1.53. Scaled by the first, as in MAME,
+  // the specks are hard to see; on a real board they are big and bright.
+  //
+  // One scale for the whole model (command 4.4), or one for each of its own
+  // axes: x (4.4), y (4.5, otherwise the blend factor) and z (4.9). Crisis
+  // Zone's program has a routine that takes a single scale, and writes it to all
+  // three. Another draws a character's shadow, flat models along z, a disc and a
+  // long part for each leg: it sends the width, 1 and the width for the disc,
+  // and the width, 1 and the length on the ground for the long part. With the
+  // width for all three, the legs reach well past the feet. It is also the only
+  // game to send command 4.A (8000, each frame); the others send 4.4 alone, with
+  // anything left in the other two. So bit 15 of 4.A is taken for the switch:
+  // that's from what the games send, and not tested on the chip. MAME takes 4.4
+  // for all three, and ignores 4.9 and 4.A.
+  auto setScale = [re](int16_t x, int16_t y, int16_t z)
+  {
+    re->model.scale[0] = x;
+    re->model.scale[1] = y;
+    re->model.scale[2] = z;
+  };
+  const bool blended = (m_buffer[0] >> 8) & 1;
+  const bool scaled = ((m_buffer[0] >> 7) & 1) && !blended;
+  if (!scaled)
+    setScale(0x4000, 0x4000, 0x4000);
+  else if (m_scaleMode & 0x8000)
+    setScale(m_scaleX, m_scaleY, m_scaleZ);
+  else
+    setScale(m_scaleX, m_scaleX, m_scaleX);
+
   re->model.transpose = (m_buffer[0] >> 6) & 1;
   re->modelBlendFactor = m_modelBlendFactor;
   // The model drawn other than its data says (MAME ignores both, and 4.6):
@@ -698,9 +747,16 @@ void CNamcoSystem23Poly::ApplyTransform(int32_t xi, int32_t yi, int32_t zi, cons
   memcpy(m, re.model.m, sizeof(m));
   if (re.model.transpose)
     Transpose(m);
-  x = (float((m[0] * int64_t(xi) + m[1] * int64_t(yi) + m[2] * int64_t(zi)) >> 14) * re.model.scaling + float(re.model.v[0])) / 16384.f;
-  y = (float((m[3] * int64_t(xi) + m[4] * int64_t(yi) + m[5] * int64_t(zi)) >> 14) * re.model.scaling + float(re.model.v[1])) / 16384.f;
-  z = (float((m[6] * int64_t(xi) + m[7] * int64_t(yi) + m[8] * int64_t(zi)) >> 14) * re.model.scaling + float(re.model.v[2])) / 16384.f;
+
+  // The scales are along the model's own axes, so before the matrix
+  const int64_t sx = int64_t(xi) * re.model.scale[0];
+  const int64_t sy = int64_t(yi) * re.model.scale[1];
+  const int64_t sz = int64_t(zi) * re.model.scale[2];
+
+  // 14 fractional bits from the scale, 14 from the matrix
+  x = (float((m[0] * sx + m[1] * sy + m[2] * sz) >> 28) + float(re.model.v[0])) / 16384.f;
+  y = (float((m[3] * sx + m[4] * sy + m[5] * sz) >> 28) + float(re.model.v[1])) / 16384.f;
+  z = (float((m[6] * sx + m[7] * sy + m[8] * sz) >> 28) + float(re.model.v[2])) / 16384.f;
 }
 
 void CNamcoSystem23Poly::ApplyMatRot(int32_t xi, int32_t yi, int32_t zi, const RenderEntry &re, float &x, float &y, float &z)
@@ -1353,6 +1409,21 @@ bool CNamcoSystem23Poly::StencilLookup(uint32_t x, uint32_t y) const
   return !((m_c412SRAM[offs] >> bit) & 1);
 }
 
+// Colour mode 1 puts a polygon over the text layer, as on Super System 22, but
+// not a half blended one: where it's the one seen, the text layer isn't. Its
+// place among the polygons is the same as ever. Seen on boards:
+// - Motocross Go! plays its attract's video on the text layer, and cuts letters
+//   out of a black sheet of these polygons in front of it.
+// - Downhill Bikers' marker for the section of the course is over the bar.
+// - 500 GP's ranking has the picture of the course over its panel; the fences by
+//   the road, half blended in the same mode, are under the text.
+// Angler King's fishing rod is one, and stays in the hand that holds it. MAME has
+// the rule (without the half blend), but doesn't use it.
+bool CNamcoSystem23Poly::OverText(const RenderData &rd)
+{
+  return (rd.cmode & 7) == 1 && !rd.blend;
+}
+
 // MAME's render_scanline. x0..x1 and y are on the screen.
 void CNamcoSystem23Poly::DrawSpan(const Poly &p, int y, int x0, int x1, const double *pStart, const double *dpdx)
 {
@@ -1451,6 +1522,7 @@ void CNamcoSystem23Poly::DrawSpan(const Poly &p, int y, int x0, int x1, const do
       continue;
     }
     dest[vx] = uint32_t((r << 16) | (g << 8) | b);
+    m_overText[size_t(y) * WIDTH + vx] = OverText(rd) ? 1 : 0;
     if (m_spriteROM)
       m_polyAtPixel[size_t(y) * WIDTH + vx] = m_drawing;
   }
@@ -1589,6 +1661,7 @@ void CNamcoSystem23Poly::Render(uint32_t *image, const uint32_t *pens, NamcoSyst
   if (gpu)
   {
     gpu->vertices.clear();
+    gpu->runs.clear();
     gpu->corners.clear();
     gpu->sprites.clear();
     gpu->fadeColor = uint32_t(((m_c404[0x16] & 0xFF) << 16) | ((m_c404[0x17] & 0xFF) << 8) | (m_c404[0x18] & 0xFF));
@@ -1620,13 +1693,22 @@ void CNamcoSystem23Poly::Render(uint32_t *image, const uint32_t *pens, NamcoSyst
       std::fill(m_polyAtPixel.begin(), m_polyAtPixel.end(), 0);
   }
 
+  if (!m_gpu)
+    m_overText.assign(size_t(WIDTH) * HEIGHT, 0);
+
   m_drawing = 0;
   for (int i = 0; i < m_polyCount; i++)
   {
     m_drawing++;
     const Poly &p = *m_order[i];
     if (m_gpu)
+    {
       EmitGPU(p);
+      const bool overText = OverText(p.rd);
+      if (m_gpu->runs.empty() || m_gpu->runs.back().overText != overText)
+        m_gpu->runs.push_back({ 0, overText });
+      m_gpu->runs.back().end = m_gpu->vertices.size();
+    }
     else
       DrawPolygon(p);
   }
@@ -1874,6 +1956,7 @@ void CNamcoSystem23Poly::MixSprites(uint32_t *image, bool overText)
         rgb |= uint32_t((int((pixel.rgb >> shift) & 0xFF) * amount + int((image[i] >> shift) & 0xFF) * (0x100 - amount)) >> 8) << shift;
     }
     image[i] = rgb;
+    m_overText[i] = overText ? 1 : 0;
   }
 }
 
@@ -1935,7 +2018,10 @@ void CNamcoSystem23Poly::SaveState(CBlockFile *file)
   file->Write(m_matrices);
   file->Write(m_vectors);
   file->Write(m_lightVector);
-  file->Write(m_scaling);
+  file->Write(m_scaleX);
+  file->Write(m_scaleY);
+  file->Write(m_scaleZ);
+  file->Write(m_scaleMode);
   file->Write(m_tx);
   file->Write(m_ty);
   file->Write(m_absolutePriority);
@@ -1978,7 +2064,10 @@ void CNamcoSystem23Poly::LoadState(CBlockFile *file)
   file->Read(m_matrices);
   file->Read(m_vectors);
   file->Read(m_lightVector);
-  file->Read(m_scaling);
+  file->Read(m_scaleX);
+  file->Read(m_scaleY);
+  file->Read(m_scaleZ);
+  file->Read(m_scaleMode);
   file->Read(m_tx);
   file->Read(m_ty);
   file->Read(m_absolutePriority);

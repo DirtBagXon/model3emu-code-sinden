@@ -24,6 +24,11 @@
  * Namco System 23. The port follows MAME's namco/namcos23.cpp (the System 23
  * map, namcos23_state).
  *
+ * Based on original work by R. Belmont, Ryan Holtz, Phil Stroffolino and
+ * Olivier Galibert in MAME. Portions Copyright (c) R. Belmont, Ryan Holtz,
+ * Phil Stroffolino and Olivier Galibert, used under the BSD 3-Clause License:
+ * see Docs/README.txt.
+ *
  * The main CPU's map (28-bit addresses):
  *   00000000-00FFFFFF  main RAM
  *   0100001C-0100002B  C435 DMA: address, size, start; busy (32-bit)
@@ -613,8 +618,6 @@ bool CNamcoSystem23::Evo2Read16(uint32_t addr, uint16_t &data)
 bool CNamcoSystem23::Evo2Write16(uint32_t addr, uint16_t data, uint16_t mask)
 {
   (void) data; (void) mask;
-  if (addr == 0x1CC00000 || addr == 0x1CC00002)   // direct polygons: MAME leaves them unmapped
-    return true;
   if ((addr & ~3u) == 0x1F000000)                 // the ACIA
     return true;
   if (addr >= 0x1F800000)                         // program ROM
@@ -1493,8 +1496,8 @@ void CNamcoSystem23::MakeImage()
   else
     m_poly.Render(m_image.data(), m_pens.data());
 
-  // text layer, over the 3D (MAME draws it under and over, by its priority
-  // bitmap: the polygons always mark theirs for the text to go over them)
+  // text layer, over the 3D but for the polygons that go over it (see
+  // CNamcoSystem23Poly::OverText)
   if (layerFlags & 4)
   {
     const bool fade = (fadeFlags & 2) && fadeFactor;
@@ -1510,10 +1513,10 @@ void CNamcoSystem23::MakeImage()
     {
       const uint32_t sy = uint32_t(y + m_c361YScroll) & 0x3FF;
       const uint32_t tmy = (sy >> 4) & 0x3F, ty = sy & 15;
-      // A scroll written during line n shows from line n + 8 (MAME's two
-      // 4-line offsets); Time Crisis II's banner tears without it.
-      // m_rowScroll[n] holds the value at the start of line n.
-      const uint32_t scrollX = uint32_t(m_rowScroll[std::max(0, y - 7)] - 0x35C) & 0x3FF;
+      // The scroll at the start of the line. Crisis Zone waits for the first line
+      // of its ticker's row of tiles, then writes the ticker's (MAME shows it 8
+      // lines later, which leaves the tops of the letters behind).
+      const uint32_t scrollX = uint32_t(m_rowScroll[y] - 0x35C) & 0x3FF;
       uint32_t *dst = &m_image[size_t(y) * CNamcoSystem23Render::WIDTH];
       uint32_t *layer = &m_textLayer[size_t(y) * CNamcoSystem23Render::WIDTH];
       for (uint32_t x = 0; x < CNamcoSystem23Render::WIDTH; x++)
@@ -1526,6 +1529,8 @@ void CNamcoSystem23::MakeImage()
         const uint8_t bits = BEByte(m_textRAM, charAddr);
         const uint8_t pen = (col & 1) ? (bits & 15) : (bits >> 4);
         if (pen == 15)
+          continue;
+        if (!gpu && m_poly.OverText(int(x), y))
           continue;
         const uint32_t n = uint32_t(palBase | ((tile >> 12) << 4) | pen);
         int r = (m_pens[n] >> 16) & 0xFF, g = (m_pens[n] >> 8) & 0xFF, b = m_pens[n] & 0xFF;
@@ -1699,9 +1704,13 @@ void CNamcoSystem23::Reset(void)
  Save states and NVRAM
 ******************************************************************************/
 
+// (its name has the version of the format, so that older states are refused
+// before anything is loaded; Main.cpp's version is for all the systems)
+static const char s_stateBlock[] = "Namco System 23 v2";
+
 void CNamcoSystem23::SaveState(CBlockFile *SaveState)
 {
-  SaveState->NewBlock("Namco System 23", __FILE__);
+  SaveState->NewBlock(s_stateBlock, __FILE__);
   SaveState->Write(m_mainRAM.data(), uint32_t(m_mainRAM.size() * 4));
   SaveState->Write(m_sharedRAM.data(), uint32_t(m_sharedRAM.size() * 4));
   SaveState->Write(m_nvram.data(), uint32_t(m_nvram.size() * 4));
@@ -1777,9 +1786,9 @@ void CNamcoSystem23::SaveState(CBlockFile *SaveState)
 
 void CNamcoSystem23::LoadState(CBlockFile *SaveState)
 {
-  if (SaveState->FindBlock("Namco System 23") != Result::OKAY)
+  if (SaveState->FindBlock(s_stateBlock) != Result::OKAY)
   {
-    ErrorLog("Unable to load Namco System 23 state. Save state file is corrupt.");
+    ErrorLog("Unable to load Namco System 23 state. Save state file is corrupt or from an older version.");
     return;
   }
   SaveState->Read(m_mainRAM.data(), uint32_t(m_mainRAM.size() * 4));
