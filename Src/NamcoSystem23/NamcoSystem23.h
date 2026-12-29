@@ -46,7 +46,10 @@
 #include "NamcoSystem23/NamcoAMC.h"
 #include "NamcoSystem23/NamcoFCA1.h"
 #include "NamcoSystem23/NamcoGMEN.h"
+#include "NamcoSystem23/NamcoSTR.h"
+#include "NamcoSystem23/MC6850.h"
 #include "NamcoSystem22/NamcoSystem22Link.h"
+#include "NamcoSystem22/NamcoWheelMotor.h"
 #include "Game.h"
 #include "Util/NewConfig.h"
 #include <cstdint>
@@ -75,7 +78,12 @@ public:
   const Game &GetGame(void) const override { return m_game; }
   void AttachRenderers(IRender2D *Render2DPtr, IRender3D *Render3DPtr, SuperAA *superAA) override;
   Result Init(const Game &game, const ROMSet &rom_set) override;
-  bool PauseThreads(void) override { return true; }
+  // (paused, or closing: the handlebar isn't held)
+  bool PauseThreads(void) override
+  {
+    m_wheelMotor.Stop();
+    return true;
+  }
   bool ResumeThreads(void) override { return true; }
 
   CNamcoSystem23(Util::Config::Node &config, CInputs *inputs, COutputs *outputs, std::shared_ptr<CNetServer> server = nullptr);
@@ -199,9 +207,20 @@ private:
   };
   CAMCHost m_amcHost{ *this };
   CNamcoAMC m_amc;
+  CNamcoWheelMotor m_wheelMotor;    // (ForceFeedback) its motor
   std::vector<uint8_t> m_amcROM;
   bool m_amcPresent = false;
   double m_amcOwed = 0;
+
+  // Race On!'s steering wheel motor board, on the RS-232 port: only with force
+  // feedback on, and its ROM there
+  CNamcoSTR m_str;
+  CMC6850 m_rs232;
+  std::vector<uint8_t> m_strROM;
+  bool m_strPresent = false;
+  double m_strOwed = 0;
+  double m_strReplyOwed = 0;
+  static constexpr uint16_t STR_POWER_LINE = 0x0080;    // of the I/O board's outputs (its 0008 is a lamp)
   CNamcoFCA1 m_fca;           // (in place of m_io)
   bool m_fcaPresent = false;
   void UpdateFCA1Inputs();
@@ -269,6 +288,7 @@ private:
   static constexpr int RAFT_CORNERS = 4;
   uint16_t m_raftPressure[RAFT_CORNERS] = {};   // the base's sensors, 16 bits
   int m_raftLines = 0;                    // lines since they last changed
+  void RunSteeringBoard();
   void UpdateRaft();
   CNamcoGMEN m_gmenBoard;                 // (only Race On! uses it)
   int m_mainClock = MAIN_CLOCK;
