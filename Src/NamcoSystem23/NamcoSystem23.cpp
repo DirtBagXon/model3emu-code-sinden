@@ -357,6 +357,9 @@ uint16_t CNamcoSystem23::Read16(uint32_t addr)
   {
     switch (addr & 0x1F)
     {
+    // Bits 0-1 are its mode, 2 when it's running. The games send the polygon that
+    // clears the screen only then (see CNamcoSystem23Poly::IsBackground)
+    case 0x00: return m_c412Control;
     case 0x06: return 0x0002;
     case 0x10: return uint16_t(m_c412Addr);
     case 0x12: return uint16_t(m_c412Addr >> 16);
@@ -1271,6 +1274,14 @@ void CNamcoSystem23::UpdateInputs()
   if (atRest)
     m_restFrames--;
 
+  // Downhill Bikers' handlebar and Race On!'s wheel: from 1, not 0. Both games
+  // take 0 as full right (they negate it as a 16-bit number, which overflows)
+  auto steeringADC = [this]
+  {
+    const int value = std::clamp(int(m_inputs->steering->value), 0, 255);
+    return uint16_t(0x200 + (value - 0x80) * 0x1FF / 0x80);
+  };
+
   if (m_asca3)
   {
     // Downhill Bikers (MAME's downhill ports): the confirm button (Enter) on
@@ -1279,8 +1290,7 @@ void CNamcoSystem23::UpdateInputs()
     // pedal turns rotary encoder 1, its speed from the accelerator
     in.enter = sw(m_inputs->start[0]);
     in.start = sw(m_inputs->start[1]);
-    const unsigned steer = m_inputs->steering ? std::min(unsigned(m_inputs->steering->value), 255u) : 0x80;
-    in.analog[6] = uint16_t((steer << 2) | (steer >> 6));
+    in.analog[6] = steeringADC();
     const unsigned brake = m_inputs->brake ? std::min(unsigned(m_inputs->brake->value), 255u) : 0;
     in.brakeL = in.brakeR = brake >= 0x40;
     const unsigned pedal = m_inputs->accelerator ? std::min(unsigned(m_inputs->accelerator->value), 255u) : 0;
@@ -1297,8 +1307,7 @@ void CNamcoSystem23::UpdateInputs()
     {
       return uint16_t(1020 - std::clamp(value, 0, 255) * (1020 - 636) / 255);
     };
-    const int wheel = std::clamp(int(m_inputs->steering->value), 0, 255);
-    in.analog[0] = uint16_t((wheel << 2) | (wheel >> 6));
+    in.analog[0] = steeringADC();
     if (m_strPresent)
       m_str.SetWheel(in.analog[0], int(CNamcoSTR::TICKS_PER_SECOND / FRAME_HZ));
     in.analog[1] = pedal(m_inputs->accelerator->value);
@@ -1418,7 +1427,9 @@ void CNamcoSystem23::UpdateFCA1Inputs()
     m_testSwitch = !m_testSwitch;
   m_testKeyWas = testKey;
 
-  bool start = sw(m_inputs->start[0]), service = sw(m_inputs->service[0]);
+  bool enter = sw(m_inputs->start[0]);
+  bool cast = false;
+  bool service = sw(m_inputs->service[0]);
   bool up = sw(m_inputs->gearShiftUp) || sw(m_inputs->service[1]);
   bool down = sw(m_inputs->gearShiftDown) || sw(m_inputs->test[1]);
   bool view = sw(m_inputs->viewChange);
@@ -1440,13 +1451,17 @@ void CNamcoSystem23::UpdateFCA1Inputs()
     in.analog[2] = analog(unsigned(m_inputs->fishingRodX->value));
     in.analog[3] = analog(unsigned(m_inputs->fishingRodY->value));
     reel = unsigned(m_inputs->fishingReel->value);
-    start = start || sw(m_inputs->fishingCast);   // Enter
+    // the player's one button starts, chooses and casts; the operator's Enter,
+    // for the test menu, is on Start 2
+    cast = sw(m_inputs->start[0]) || sw(m_inputs->fishingCast);
+    enter = sw(m_inputs->start[1]);
     down = down || sw(m_inputs->fishingSelect);   // Select Down
   }
   in.system = m_testSwitch ? 0x80 : 0;
-  // Start (button 1), Select Up and Down, service, and 500 GP's View (button
-  // 9) and cabinet (button 10: set for the standard one)
-  in.player = (start ? 0x02 : 0) | (down ? 0x10 : 0) | (up ? 0x20 : 0) | (service ? 0x40 : 0);
+  // Enter (button 1; 500 GP's Start), Angler King's button, Select Up and Down,
+  // service, and 500 GP's View (button 9) and cabinet (button 10: set for the
+  // standard one)
+  in.player = (enter ? 0x02 : 0) | (cast ? 0x04 : 0) | (down ? 0x10 : 0) | (up ? 0x20 : 0) | (service ? 0x40 : 0);
   if (fishing)
   {
     m_reelCount = uint16_t(m_reelCount + reel * kReelCountsPerFrame / 255);
@@ -1505,6 +1520,20 @@ namespace
   }
 }
 
+// The fog for the list that the board draws next, which is shown a frame later: a
+// game changes the table for its next scene while the last picture of this one is
+// still to be shown
+void CNamcoSystem23::UpdateFog()
+{
+  if (m_gorgon)
+    m_poly.SetFogBanks(m_czRAM, m_czAttr);
+  else
+  {
+    const uint16_t *fogTable = &m_c412PCZ[(m_c412Control & 4) ? 0x100 : 0];
+    m_poly.SetFog((m_c412Flags & 1) ? fogTable : nullptr);
+  }
+}
+
 void CNamcoSystem23::MakeImage()
 {
   const uint16_t *c404 = m_c404;
@@ -1514,34 +1543,15 @@ void CNamcoSystem23::MakeImage()
   const uint16_t palBase = uint16_t((c404[0x1B] << 8) & 0x7F00);
   const uint8_t layerFlags = uint8_t(c404[0x1F]);
 
-  // background
-  int bgR = c404[0x08] & 0xFF, bgG = c404[0x09] & 0xFF, bgB = c404[0x0A] & 0xFF;
-  if ((fadeFlags & 1) && fadeFactor)
-  {
-    const int s1 = 0xFF - fadeFactor, s2 = 0x100 - s1;
-    bgR = (bgR * s1 + fadeR * s2) >> 8;
-    bgG = (bgG * s1 + fadeG * s2) >> 8;
-    bgB = (bgB * s1 + fadeB * s2) >> 8;
-  }
-  m_bgColor = uint32_t((bgR << 16) | (bgG << 8) | bgB);
   const bool gpu = !m_softwareRender;
   if (gpu)
     std::fill(m_textLayer.begin(), m_textLayer.end(), 0);
-  else
-    std::fill(m_image.begin(), m_image.end(), m_bgColor);
 
   // the palette's colours
   for (uint32_t n = 0; n < 0x8000; n++)
     m_pens[n] = uint32_t((BEByte(m_paletteRAM, 2 * n + 1) << 16) | (BEByte(m_paletteRAM, 0x10000 + 2 * n + 1) << 8) | BEByte(m_paletteRAM, 0x20000 + 2 * n + 1));
 
   // 3D (on the GPU, its triangles and the stencil as it is now)
-  if (m_gorgon)
-    m_poly.SetFogBanks(m_czRAM, m_czAttr);
-  else
-  {
-    const uint16_t *fogTable = &m_c412PCZ[(m_c412Control & 4) ? 0x100 : 0];
-    m_poly.SetFog((m_c412Flags & 1) ? fogTable : nullptr);
-  }
   if (gpu)
   {
     m_poly.SetWideExtension(m_render ? int(std::ceil(m_render->WideExtension())) : 0);
@@ -1550,6 +1560,7 @@ void CNamcoSystem23::MakeImage()
   }
   else
     m_poly.Render(m_image.data(), m_pens.data());
+  UpdateFog();
 
   // text layer, over the 3D but for the polygons that go over it (see
   // CNamcoSystem23Poly::OverText)
@@ -1681,7 +1692,7 @@ void CNamcoSystem23::RenderFrame(void)
     {
       CNamcoSystem23Render::GPUFrame frame;
       frame.polygons = &m_gpuList;
-      frame.bgColor = m_bgColor;
+      frame.number = m_frameNumber;
       frame.textLayer = m_textLayer.data();
       frame.pens = m_pens.data();
       frame.stencil = m_gpuStencil.empty() ? m_c412SRAM.data() : m_gpuStencil.data();
@@ -1766,7 +1777,7 @@ void CNamcoSystem23::Reset(void)
 
 // (its name has the version of the format, so that older states are refused
 // before anything is loaded; Main.cpp's version is for all the systems)
-static const char s_stateBlock[] = "Namco System 23 v2";
+static const char s_stateBlock[] = "Namco System 23 v5";
 
 void CNamcoSystem23::SaveState(CBlockFile *SaveState)
 {
@@ -1944,6 +1955,7 @@ void CNamcoSystem23::LoadState(CBlockFile *SaveState)
   m_c352.LoadState(SaveState, "Namco System 23 C352");
   ResetAudio();
   m_poly.LoadState(SaveState);
+  UpdateFog();
   m_link.LoadState(SaveState);
   UpdateIRQs();
 }
@@ -2188,9 +2200,10 @@ Result CNamcoSystem23::Init(const Game &game, const ROMSet &rom_set)
   m_outRL.assign(MAX_SAMPLES_PER_FRAME, 0.0f);
   m_outRR.assign(MAX_SAMPLES_PER_FRAME, 0.0f);
   m_pens.assign(0x8000, 0);
+  const bool superSystem23 = m_evo2 || game.stepping == Game::Stepping::NAMCOSYSTEM23_SUPER;
   m_poly.Init(&m_polyHost, m_pointROM.data(), m_pointROM.size(), m_textureROM.data(), m_textureROM.size(),
               m_tilemapLROM.data(), m_tilemapLROM.size(), m_tilemapHROM.data(), m_tilemapHROM.size(),
-              m_c412SRAM.data(), m_c404);
+              m_c412SRAM.data(), m_c404, superSystem23);
   if (m_gorgon)
     m_poly.InitSprites(m_spriteROM.data(), m_spriteROM.size(), &m_spriteAttr[0][0]);
 

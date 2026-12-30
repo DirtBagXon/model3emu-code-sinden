@@ -53,7 +53,7 @@ struct NamcoSystem23GPUVertex
   float x, y;           // native screen position (pixels, y down)
   float base[3];        // u, v and intensity at the polygon's first corner
   float clip[4];        // the viewport: x1, y1, x2, y2 (native; x2, y2 not in it)
-  uint32_t data[4];     // the colour set up (CNamcoSystem23Poly::EmitGPU)
+  uint32_t data[3];     // the colour set up (CNamcoSystem23Poly::EmitGPU)
   uint32_t corners[2];  // the polygon's first corner in NamcoSystem23GPUList::corners, and how many
 };
 
@@ -79,9 +79,14 @@ struct NamcoSystem23GPUList
   };
   std::vector<Run> runs;
 
+  bool clear = false;                        // the frame buffer first
+  uint32_t bgColor = 0;                      // 0xRRGGBB
+
   std::vector<NamcoSystem23GPUSpriteVertex> sprites;   // triangles, the sprite on top first
-  uint32_t fadeColor = 0;                    // 0xRRGGBB, the sprites' (a polygon has its own)
   uint32_t fogColor = 0;                     // 0xRRGGBB
+  uint32_t fadeColor = 0;                    // 0xRRGGBB
+  int fadeFactor = 0xFF;                     // how much of the 3D the fade leaves (0xFF: no fade)
+  int alpha = 0;                             // how much of the background shows through the 3D (0 none, 0xFF all)
   std::vector<float> corners;                // 8 a corner: x, y, 0, 0, then 1/z and (u, v, intensity) - base, over z (Vertex::p)
 };
 
@@ -101,7 +106,7 @@ public:
   // tiles) and the C404's registers (read at each command)
   void Init(INamcoSystem23PolyHost *host, const uint32_t *pointROM, size_t pointWords, const uint8_t *texROM, size_t texSize,
             const uint8_t *tilemapL, size_t tilemapLSize, const uint8_t *tilemapH, size_t tilemapHSize,
-            const uint16_t *c412SRAM, const uint16_t *c404);
+            const uint16_t *c412SRAM, const uint16_t *c404, bool superSystem23);
   void Reset();
 
   // The C435's ports
@@ -113,10 +118,10 @@ public:
   void DirectBufWrite(uint16_t data);       // 0CC00000
   void CtlDirectPolyWrite(uint16_t data);   // 0D00000C
 
-  // Draws the render list made since the last call into image (640 x 480,
-  // 0x00RRGGBB), with the palette's colours (pens), then starts a new list.
-  // With gpu, makes the triangles for the GPU renderer there instead (image
-  // and pens aren't used).
+  // Draws the render list made since the last call with the palette's colours
+  // (pens), into the next of the two frame buffers, and what is then in that one
+  // into image (640 x 480, 0x00RRGGBB). Then starts a new list. With gpu, makes the
+  // triangles for the GPU renderer there instead (image and pens aren't used).
   void Render(uint32_t *image, const uint32_t *pens, NamcoSystem23GPUList *gpu = nullptr);
 
   // For the GPU renderer: each texture tile id's tile address | attributes
@@ -141,7 +146,7 @@ public:
     return texAddr < m_texSize ? m_texROM[texAddr] : 0xFF;
   }
 
-  // The fog of the frame about to be drawn: the C412's table in use (256
+  // The fog of the list that Render() draws next: the C412's table in use (256
   // distances), or nullptr for none
   void SetFog(const uint16_t *distances);
 
@@ -188,22 +193,46 @@ private:
     float line[4][3] = { { 1, 0, -320 }, { -1, 0, -320 }, { 0, 1, -240 }, { 0, -1, -240 } };
   };
 
+  // Where a viewport is on the screen
+  struct Area
+  {
+    ClipWindow window;
+    int16_t offsetX = 0;
+    int16_t offsetY = 0;
+    bool flipX = false;   // mirrored
+    bool flipY = false;
+  };
+
+  // A pixel of a frame buffer, as the polygon drew it: the C404 does the rest as it
+  // is shown (see ShowFrame)
+  struct FramePixel
+  {
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+    uint8_t fog = 0;        // how much of the fog's colour: 0 none, 0xFF all
+    bool alpha = false;     // the C404's alpha applies
+    bool overText = false;
+    bool empty = true;      // nothing drawn: the background's colour
+  };
+
   struct RenderEntry
   {
     int type;
-    uint16_t absolutePriority, tx, ty, modelBlendFactor, lightPower, lightAmbient;
+    uint16_t absolutePriority;
+    int16_t tx;       // added to the texture coordinates, or the one texel (see RenderCommand)
+    int16_t ty;
+    uint16_t modelBlendFactor;
+    uint16_t lightPower;
+    uint16_t lightAmbient;
     bool bit13;       // the model command's bit 13 (not a mirror: see RenderCommand)
     bool oneTexel;    // the model command's bit 10: all in the texel at tx, ty
     bool ownPalette;  // the model command's bit 11, clear: else it's drawn in palette
     uint8_t palette;
-    uint8_t polyFadeR, polyFadeG, polyFadeB, polyAlphaColor, polyAlphaPen, polyAlpha;
-    uint8_t screenFadeR, screenFadeG, screenFadeB, screenFadeFactor, fadeFlags;
-    int16_t vpOffsetX, vpOffsetY;
-    ClipWindow window;
+    uint8_t polyFadeR, polyFadeG, polyFadeB, polyAlphaColor, polyAlphaPen;
+    Area area;             // the viewport's
     int32_t depthOffset;   // added to the sort keys (state packet 0009)
     uint8_t layer;    // the viewport's layer (0 in front, 7 at the back)
-    bool flipX;   // the viewport's picture mirrored
-    bool flipY;
     bool halfDepth;   // the viewport's sort mode: see SortDepth
     float vpFov;
     struct
@@ -227,13 +256,15 @@ private:
     int tbase;
     uint8_t cmode;
     bool stencil, shade, blend, alphaEnabled;
-    int32_t fadeFactor, fadeFactorInv, fadeR, fadeG, fadeB;
     bool polyFade;
     int32_t polyR, polyG, polyB;
-    int32_t alpha, alphaInv;
     uint8_t alphaPen;
     uint8_t fog;          // how much of the fog colour: 0 none, 0xFF all
+    int fogDistance;      // 0 to MAX_FOG_DISTANCE
+    bool background;      // clears: see IsBackground()
   };
+
+  static constexpr int MAX_FOG_DISTANCE = 0x1FFF;
 
   // A polygon's 15 corners at most (4 bits in its header) and one more from each
   // of the five planes that clip it, with room to spare
@@ -287,21 +318,32 @@ private:
   void SetClipDataLine(const uint16_t *param);
   void SetClipWindow();
   void RenderCommand();
-  void AddDirect(bool viewportDefaults);
+  void AddDirect();
 
   // the renderer
   void ApplyTransform(int32_t xi, int32_t yi, int32_t zi, const RenderEntry &re, float &x, float &y, float &z) const;
   static void ApplyMatRot(int32_t xi, int32_t yi, int32_t zi, const RenderEntry &re, float &x, float &y, float &z);
   static void Project(Vertex &v, const RenderEntry &re);
   static int Clip(int n, const Vertex *in, Vertex *out, const ClipWindow &w, float fov);
-  ClipWindow WideWindow(const ClipWindow &w, int vpOffsetX) const;
+  ClipWindow WideWindow(const Area &area) const;
   void FillCommon(RenderData &rd, const RenderEntry &re);
+  static constexpr int C404_FOG_COLOR = 0x05;
+  static constexpr int C404_BACKGROUND = 0x08;
+  static constexpr int C404_FADE_COLOR = 0x16;
+  // The colour in three of the C404's registers, from the given one: 0xRRGGBB
+  uint32_t C404Color(int reg) const { return uint32_t(((m_c404[reg] & 0xFF) << 16) | ((m_c404[reg + 1] & 0xFF) << 8) | (m_c404[reg + 2] & 0xFF)); }
+  // How much of the 3D the C404's fade leaves (0xFF: no fade)
+  int FadeFactor() const { return (m_c404[0x1A] & 1) ? 0xFF - (m_c404[0x19] & 0xFF) : 0xFF; }
   uint8_t Fog(int type, int distance) const { return m_fogOn[type] ? m_fogTable[type][distance] : uint8_t(0); }
   void RenderModel(const RenderEntry &re);
   void RenderImmediate(const RenderEntry &re);
   void RenderDirect(const RenderEntry &re);
+  // clearing and showing a frame buffer
+  void ClearFrame();
+  void ShowFrame(uint32_t *image);
   void EmitGPU(const Poly &p);
   static bool OverText(const RenderData &rd);
+  static bool IsBackground(const Poly &p);
   void DrawPolygon(const Poly &p);
   void DrawSpan(const Poly &p, int y, int x0, int x1, const double *pStart, const double *dpdx);
   // the sprites
@@ -322,6 +364,7 @@ private:
   size_t m_texSize = 0;
   const uint16_t *m_c412SRAM = nullptr;
   const uint16_t *m_c404 = nullptr;
+  bool m_superSystem23 = false;   // or its Evolution 2
   // The fog at each distance, for the four types of polygon (System 23: only 0)
   uint8_t m_fogTable[4][0x2000] = {};
   bool m_fogOn[4] = {};
@@ -339,8 +382,8 @@ private:
   int32_t m_spv[3] = {};
   int32_t m_lightVector[3] = {};
   uint16_t m_absolutePriority = 0;    // command 4.1
-  uint16_t m_tx = 0;                  // 4.2
-  uint16_t m_ty = 0;                  // 4.3
+  int16_t m_tx = 0;                   // 4.2: signed, as Downhill Bikers' riders look both ways
+  int16_t m_ty = 0;                   // 4.3
   int16_t m_scaleX = 0x4000;          // 4.4: or the scale of all three axes
   int16_t m_scaleY = 0;               // 4.5
   int16_t m_scaleZ = 0;               // 4.9
@@ -349,16 +392,13 @@ private:
   uint16_t m_palette = 0;             // 4.6
   uint16_t m_lightPower = 0;          // 4.7
   uint16_t m_lightAmbient = 0;        // 4.8
-  int16_t m_vpOffsetX = 0, m_vpOffsetY = 0;
+  Area m_area;                 // the viewport's (its window is from m_clipData)
   uint8_t m_vpLayer = 0;
-  bool m_vpFlipX = false;
-  bool m_vpFlipY = false;
   bool m_vpHalfDepth = false;
   int m_wideExtension = 0;     // see SetWideExtension()
   int32_t m_depthOffset = 0;   // state packet 0009: added to the sort keys
   float m_clipData[24] = {};
   int m_clipDataLine = 0;
-  ClipWindow m_window;      // from m_clipData
   bool m_warnedPlaneDistance = false;
   uint16_t m_directBuf[28] = {};
   int m_directBufPos = 0;
@@ -386,6 +426,9 @@ private:
   int m_drawing = 0;                    // the one being drawn
 
   std::vector<uint8_t> m_overText;      // see OverText()
+  std::vector<FramePixel> m_frames[2];  // the software renderer's frame buffers
+  int m_frame = 0;                      // the one drawn into last
+  int m_framesToClear = 2;              // how many have nothing to keep
 
   // the render list (being made) and the polygons
   std::vector<RenderEntry> m_entries;   // the list being built
@@ -397,7 +440,6 @@ private:
   int m_polyCount = 0;
 
   // while drawing
-  uint32_t *m_image = nullptr;
   const uint32_t *m_pens = nullptr;
   NamcoSystem23GPUList *m_gpu = nullptr;
 };
