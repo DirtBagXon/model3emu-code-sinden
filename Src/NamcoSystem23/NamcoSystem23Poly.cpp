@@ -133,7 +133,7 @@ void CNamcoSystem23Poly::Reset()
 
   m_area = Area();
   m_vpLayer = 0;
-  m_vpHalfDepth = false;
+  m_vpDepthScale = 1.f;
   m_depthOffset = 0;
   memset(m_clipData, 0, sizeof(m_clipData));
   m_clipDataLine = 0;
@@ -412,7 +412,7 @@ CNamcoSystem23Poly::RenderEntry *CNamcoSystem23Poly::NewEntry(int type)
   re->lightAmbient = m_lightAmbient;
   re->area = m_area;
   re->layer = m_vpLayer;
-  re->halfDepth = m_vpHalfDepth;
+  re->depthScale = m_vpDepthScale;
   re->depthOffset = m_depthOffset;
   re->vpFov = m_clipData[23];
   return re;
@@ -540,15 +540,16 @@ void CNamcoSystem23Poly::StateSet(uint16_t type, const uint16_t *param)
     //   neither, 1C, 10, and 14 for both.)
     // - Bit 4: always set on System 22, and by Rapid River and Panic Park.
     // - Bit 6: only Air Combat 22 sets it there, by bit 4 of its priority word.
-    // With both bits 4 and 6, as in Rapid River and Air Combat 22, a board sorts
-    // by half the depth, and by the plain average for the middle (see SortDepth).
-    // One of them alone doesn't halve it: bit 6 in Race On!, bit 4 in the other
-    // System 22 games. That it takes both is from what the games send, and not
-    // tested on the chip. Word 4 is two bytes that a game can set, 10 and 10
-    // otherwise (20 and 20 in the older System 22 games); not known what for.
+    // Bit 6 sorts by half of the depth, and with bit 4 too by a quarter (see
+    // SortDepth): Race On! sends it alone, and Rapid River and Air Combat 22 with
+    // bit 4. Bit 4 alone does nothing that shows. No game sets bit 5. Not known what
+    // word 4 is: 1010 in all three games, 2020 in some of System 22's.
     m_area.flipX = (param[5] & 0x04) != 0;
     m_area.flipY = (param[5] & 0x08) == 0;
-    m_vpHalfDepth = (param[5] & 0x50) == 0x50;
+
+    m_vpDepthScale = 1.f;
+    if (param[5] & 0x40)
+      m_vpDepthScale = (param[5] & 0x10) ? 4.f : 2.f;
     break;
   }
   case 0x00C8:
@@ -654,13 +655,16 @@ void CNamcoSystem23Poly::RenderCommand()   // 8
   // - Bit 11: all in the palette set by command 4.6. Race On! paints its cars
   //   this way, each of the five models in its driver's colours; its player's
   //   is red with flames on a real board.
-  // - Bit 10: all in one texel, the one at (tx, ty) of the first sheet. Downhill
-  //   Bikers sets both for its ranking's names: the letters' own u and v trace
-  //   them over a square of noise. With tx 2 to 6 by the row, ty 1544 (a ramp,
-  //   pen 0x80 + u) and palette 0, whose pens 0x82 to 0x86 the game cycles
-  //   through green, yellow and red, a board draws each row in one colour.
+  // - Bit 10: all in one texel, the one at (tx, ty) of the first sheet, and in that
+  //   palette too, with bit 11 or without. Downhill Bikers sets both for its
+  //   ranking's names: the letters' own u and v trace them over a square of noise.
+  //   With tx 2 to 6 by the row, ty 1544 (a ramp, pen 0x80 + u) and palette 0,
+  //   whose pens 0x82 to 0x86 the game cycles through green, yellow and red, a
+  //   board draws each row in one colour. Crisis Zone sets bit 10 alone, to flash
+  //   what is shot in pen 3 of palette 0, white: light grey on a board. In the
+  //   model's own palettes that pen can be green.
   re->oneTexel = (m_buffer[0] >> 10) & 1;
-  re->ownPalette = !((m_buffer[0] >> 11) & 1);
+  re->ownPalette = !re->oneTexel && !((m_buffer[0] >> 11) & 1);
   re->palette = uint8_t(m_palette & 0x7F);
   re->tx = (scroll || re->oneTexel) ? m_tx : 0;
   re->ty = (scroll || re->oneTexel) ? m_ty : 0;
@@ -920,19 +924,18 @@ namespace
 //   screen comes in front of the soldier it is behind; with the plain
 //   average, long polygons go behind what is in front of them.
 //
-// The viewport can ask for half the depth, with the plain average for the middle
-// (the biases and the keys that a game makes itself aren't halved, so it counts
-// between polygons with different biases). Only Rapid River does, and Air Combat
-// 22 on System 22. Rapid River's water tiles are 5176 long and have a bias of
-// 2500, and the quay beside them 1200: with the depth halved the 1300 between
-// them is just over a quarter of a tile, which is what keeps the water behind
-// all of the quay.
-// Checked with board footage: the raft and the quay, as the camera flies in
-// before the start, and the spray's sprites, which hide as much of the raft and
-// the paddlers.
+// The viewport can ask for a half or a quarter of the depth. The biases and the
+// keys that a game makes itself aren't scaled, so it counts between polygons with
+// different biases. Checked with board footage:
+// - A quarter: Rapid River, and Air Combat 22 on System 22. Rapid River's water
+//   tiles are 5176 long and have a bias of 2500, and the quay beside them 1200: with
+//   a quarter of the depth the 1300 between them is a whole tile, which keeps the
+//   water behind all of the quay as the camera flies in before the start.
+// - A half: Race On!'s attract. With more, the lake covers the foot of the snow and
+//   the grass covers rocks on the hill by the bridge; with a quarter the bridge's
+//   tower covers its own cables.
 float CNamcoSystem23Poly::SortDepth(const Vertex *pv, int n, uint32_t header, const RenderEntry &re)
 {
-  const float scale = re.halfDepth ? 0.5f : 1.f;
   float nearZ = FLT_MAX;
   float farZ = 0.f;
   for (int i = 0; i < n; i++)
@@ -943,18 +946,15 @@ float CNamcoSystem23Poly::SortDepth(const Vertex *pv, int n, uint32_t header, co
 
   switch (header & 0x300)
   {
-  case 0x000: return nearZ * scale;
-  case 0x100: return farZ * scale;
+  case 0x000: return nearZ / re.depthScale;
+  case 0x100: return farZ / re.depthScale;
   default:
-    if (re.halfDepth)
-      return (nearZ + farZ) / 2.f * scale;
-
     // The middle depth as the screen sees it. On the screen 1/z, not z, changes
     // evenly across a polygon (the far part is squeezed into fewer pixels), so
     // this is the depth whose 1/z is halfway between 1/nearZ and 1/farZ:
     // 1/mid = (1/near + 1/far) / 2, which gives mid = 2 near far / (near + far).
     // A road polygon from 100 to 1000 sorts at about 182, not 550.
-    return 2.f * nearZ * farZ / (nearZ + farZ) * scale;
+    return 2.f * nearZ * farZ / (nearZ + farZ) / re.depthScale;
   }
 }
 
@@ -1095,8 +1095,7 @@ bool CNamcoSystem23Poly::ClipAndProject(Poly &p, int n, const Vertex *pv, uint32
   if (p.vertexCount == 0)
     return false;
   depth = int(std::min(z, float(kMaxDepth)) + 0.5f);
-  if (re.halfDepth)
-    farZ /= 2.f;   // the fog's depth too, as Air Combat 22's (NamcoSystem22Poly.cpp); no game here shows it
+  farZ /= re.depthScale;   // the fog's depth too, as Air Combat 22's (NamcoSystem22Poly.cpp)
   p.rd.fogDistance = int(std::min(farZ, float(kMaxDepth))) >> 8;
   p.rd.fog = Fog(0, p.rd.fogDistance);
   p.rd.background = false;
@@ -2104,7 +2103,7 @@ void CNamcoSystem23Poly::SaveState(CBlockFile *file)
   file->Write(m_palette);
   file->Write(m_area);
   file->Write(m_vpLayer);
-  file->Write(m_vpHalfDepth);
+  file->Write(m_vpDepthScale);
   file->Write(m_depthOffset);
   file->Write(m_clipData);
   file->Write(m_clipDataLine);
@@ -2147,7 +2146,7 @@ void CNamcoSystem23Poly::LoadState(CBlockFile *file)
   file->Read(m_palette);
   file->Read(m_area);
   file->Read(m_vpLayer);
-  file->Read(m_vpHalfDepth);
+  file->Read(m_vpDepthScale);
   file->Read(m_depthOffset);
   file->Read(m_clipData);
   file->Read(m_clipDataLine);
